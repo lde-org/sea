@@ -112,7 +112,11 @@ test.it("program: linked native code is found by ffi.load, without a file", func
 		source = USE_LIBRARY,
 		link = {
 			objects = { object },
-			artifacts = { { name = "native.double", symbols = { { name = "seatest_double", kind = "func" } } } },
+			artifacts = { { name = "native.double", symbols = {
+				-- The headers of Lua declare this one, too.
+				{ name = "luaL_newstate", kind = "func" },
+				{ name = "seatest_double", kind = "func" },
+			} } },
 		},
 		output = programPath("linked"),
 	})

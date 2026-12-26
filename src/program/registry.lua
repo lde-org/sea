@@ -22,6 +22,17 @@ local function emitModules(artifacts)
 	return table.concat(declarations, "\n"), table.concat(preloads, "\n")
 end
 
+--- A library may export a function which a header of the system or of Lua declares in another way. So it has a name of
+--- its own in the C code, and only the linker sees the real one.
+const LABEL = [[
+#define LDE_TEXT_OF(token) #token
+#define LDE_TEXT(token) LDE_TEXT_OF(token)
+#define LDE_LABEL(name) __asm__(LDE_TEXT(__USER_LABEL_PREFIX__) name)]]
+
+---@param name string
+---@return string
+local function getAlias(name) return "lde_symbol_" .. name end
+
 ---@param artifacts sea.Artifact[]
 ---@param declarations string[]
 local function declareSymbols(artifacts, declarations)
@@ -45,10 +56,15 @@ local function declareSymbols(artifacts, declarations)
 		if not modules[name] then names[#names + 1] = name end
 	end
 	table.sort(names)
+	declarations[#declarations + 1] = LABEL
+	const moduleNames = {} ---@type string[]
+	for name in pairs(modules) do moduleNames[#moduleNames + 1] = name end
+	table.sort(moduleNames)
+	for _, name in ipairs(moduleNames) do declarations[#declarations + 1] = ("#define %s %s"):format(getAlias(name), name) end
 	for _, name in ipairs(names) do
 		declarations[#declarations + 1] = kinds[name] == "func"
-			and ("extern void %s(void);"):format(name)
-			or ("extern char %s[];"):format(name)
+			and ('extern void %s(void) LDE_LABEL("%s");'):format(getAlias(name), name)
+			or ('extern char %s[] LDE_LABEL("%s");'):format(getAlias(name), name)
 	end
 end
 
@@ -85,7 +101,7 @@ local function emitSymbols(artifacts, hasPreload)
 			---@type string[]
 			const entries = {}
 			for _, symbol in ipairs(artifact.symbols) do
-				entries[#entries + 1] = ('\t{ "%s", (void *)%s },'):format(symbol.name, symbol.name)
+				entries[#entries + 1] = ('\t{ "%s", (void *)%s },'):format(symbol.name, getAlias(symbol.name))
 			end
 			tables[#tables + 1] = ("static const lde_sym_entry %s_entries[] = {\n%s\n};\n"
 				.. "static lde_sym_table %s_table = { %s_entries, %d, NULL };"):format(
