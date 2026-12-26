@@ -31,6 +31,9 @@ local function addCrossFlags(args, compiler, target)
 	const lldCode, lld = process.exec("ld.lld", { "--version" })
 	if lldCode == 0 and lld ~= "" then args[#args + 1] = "-fuse-ld=lld" end
 
+	-- The clang of the NDK finds its own runtime. LuaJIT needs the unwinder of it.
+	if target.libc == "android" then return end
+
 	const builtinsCode, builtins = process.exec(compiler, {
 		"--target=" .. target.triple,
 		"--rtlib=compiler-rt",
