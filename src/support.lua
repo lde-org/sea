@@ -136,4 +136,12 @@ function support.nativeCode(link)
 	return { objects = link?.objects or {}, libs = link?.libs or {}, artifacts = link?.artifacts or {} }
 end
 
+--- C statements which add a function to `package.loaders`.
+---@param name string
+---@return string
+function support.addLoader(name)
+	return ("\t{ lua_getglobal(L, \"package\"); lua_getfield(L, -1, \"loaders\"); lua_pushcfunction(L, %s);"
+		.. " lua_rawseti(L, -2, (int)lua_objlen(L, -2) + 1); lua_pop(L, 2); }"):format(name)
+end
+
 return support

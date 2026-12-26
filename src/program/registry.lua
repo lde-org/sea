@@ -128,6 +128,21 @@ local function emitSymbols(artifacts, hasPreload)
 	}, "\n")
 end
 
+--- `require("a.b")` also finds `luaopen_a_b` in the library a, so everything that is linked is asked.
+const ROOT_LOADER = [[
+static int lde_root_loader(lua_State* L) {
+	const char* name = luaL_checkstring(L, 1);
+	if (strchr(name, '.') == NULL) return 0;
+	lua_pushliteral(L, "luaopen_");
+	luaL_gsub(L, name, ".", "_");
+	lua_concat(L, 2);
+	void* opener = lde_sym(lua_tostring(L, -1));
+	if (opener == NULL) return 0;
+	lua_pushcfunction(L, (lua_CFunction)opener);
+	return 1;
+}
+]]
+
 ---@class sea.program.Registry
 ---@field includes string
 ---@field declarations string
@@ -139,11 +154,12 @@ end
 ---@return sea.program.Registry
 function registry.emit(artifacts, hasPreload)
 	const moduleDeclarations, preloads = emitModules(artifacts)
+	const hasNative = #artifacts > 0
 	return {
-		includes = '#include "lde_sym.h"\n',
-		declarations = moduleDeclarations .. "\n" .. emitSymbols(artifacts, hasPreload),
+		includes = '#include <string.h>\n#include "lde_sym.h"\n',
+		declarations = moduleDeclarations .. "\n" .. emitSymbols(artifacts, hasPreload) .. (hasNative and ROOT_LOADER or ""),
 		register = "lde_register_syms();",
-		preloads = preloads,
+		preloads = preloads .. (hasNative and "\n" .. support.addLoader("lde_root_loader") or ""),
 	}
 end
 

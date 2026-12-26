@@ -56,7 +56,8 @@ function payload.emit(program, options)
 		register = native.register,
 		startup = libraries.startup,
 		shim = emitShim(names),
-		preloads = lua.preloads .. "\n\t" .. libraries.preloads .. "\n" .. native.preloads,
+		-- The later one wins, and `require` prefers Lua: ssl.lua may use what is in ssl.so.
+		preloads = libraries.preloads .. "\n" .. native.preloads .. "\n\t" .. lua.preloads,
 		isComplete = lua.isComplete,
 	}
 end

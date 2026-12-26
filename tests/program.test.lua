@@ -125,6 +125,42 @@ test.it("program: linked native code is found by ffi.load, without a file", func
 	test.equal(stdout, "42\ttrue\n", stderr)
 end)
 
+const TWO_MODULES = [[
+#include <lua.h>
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+int luaopen_two_first(lua_State* L) { lua_pushinteger(L, 1); return 1; }
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+int luaopen_two_second_part(lua_State* L) { lua_pushinteger(L, 2); return 1; }
+]]
+
+test.it("program: a library may have several modules, and a Lua module of the same name", function()
+	const include = "-I" .. path.join(assert(builder:getLuajitPath()), "include")
+	const main = 'print(require("two"), require("two.second.part"), pcall(require, "two.third") == false)'
+	const modules = { { name = "main", code = main }, { name = "two", code = 'return "lua" .. require("two.first")' } }
+
+	const object = compileC("two.o", TWO_MODULES, { "-c", "-fPIC", include })
+	const linked, err = builder:compile({ name = "main", modules = modules, output = programPath("two-linked"), link = {
+		objects = { object },
+		artifacts = { { name = "two", symbols = { { name = "luaopen_two_first", kind = "func" }, { name = "luaopen_two_second_part", kind = "func" } } } },
+	} })
+	test.truthy(linked, err) ---@cast linked -nil
+	const output, stderr = run(linked)
+	test.equal(output, "lua1\t2\ttrue\n", stderr)
+
+	if isWindows then return end
+	const library = compileC("two.so", TWO_MODULES, { "-shared", "-fPIC", include, jit.os == "OSX" and "-undefined dynamic_lookup" or "-Wl,--unresolved-symbols=ignore-all",
+		path.join(assert(builder:getLuajitPath()), "lib", "liblde_stub.a") })
+	const carried, carryError = builder:compile({ name = "main", modules = modules, libraries = { { name = "two", path = library } },
+		output = programPath("two-carried") })
+	test.truthy(carried, carryError) ---@cast carried -nil
+	const carriedOutput, carriedErrors = run(carried)
+	test.equal(carriedOutput, "lua1\t2\ttrue\n", carriedErrors)
+end)
+
 test.it("program: a library which cannot be linked is carried along", function()
 	const library = compileC("double.so", C_LIBRARY, { "-shared", isWindows and "-O2" or "-fPIC" })
 	const file, err = builder:compile({
