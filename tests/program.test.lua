@@ -60,6 +60,17 @@ test.it("program: an error of the program goes to stderr, with a traceback and e
 	test.includes(stderr, "stack traceback:")
 end)
 
+test.it("program: error() ends it without a word, and an object may say what it is", function()
+	const file = programPath("quiet")
+	const code = "error(({ quiet = nil, own = setmetatable({}, { __tostring = function() return 'my own' end }) })[...])"
+	test.truthy(builder:compile({ name = "quiet", source = code, output = file }))
+	const _, silence, failed = run(file, { "quiet" })
+	test.equal(silence, "")
+	test.equal(failed, 1)
+	const _own, text = run(file, { "own" })
+	test.includes(text, "my own")
+end)
+
 test.it("program: modules are found under all their names, and run once", function()
 	const file, err = builder:compile({
 		name = "app",

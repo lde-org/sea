@@ -14,7 +14,10 @@ const TEMPLATE = [[
 int traceback(lua_State* L) {
 	const char* msg = lua_tostring(L, 1);
 	if (msg == NULL) {
-		msg = "(error object is not a string)";
+		/* error() ends a program which has said everything, so nothing is printed. */
+		if (lua_isnoneornil(L, 1)) return 0;
+		if (luaL_callmeta(L, 1, "__tostring")) msg = lua_tostring(L, -1);
+		if (msg == NULL) msg = "(error object is not a string)";
 	}
 
 	luaL_traceback(L, L, msg, 1);
@@ -84,7 +87,8 @@ void lde_preload(lua_State* L) {
 
 	int code = 0;
 	if (lua_pcall(L, argc - 1, 0, base) != LUA_OK) {
-		fprintf(stderr, "%s\n", lua_tostring(L, -1));
+		const char* message = lua_tostring(L, -1);
+		if (message != NULL) fprintf(stderr, "%s\n", message);
 		code = 1;
 	}
 
