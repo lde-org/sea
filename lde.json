@@ -8,10 +8,10 @@
 	"dependencies": {
 		"archive": { "version": "^0.1.0" },
 		"curl-sys": { "version": "0.1" },
-		"dirlock": { "path": "../dirlock" },
+		"dirlock": { "version": "^0.1.0" },
 		"env": { "version": "0.1" },
-		"fs": { "version": "0.3" },
-		"path": { "version": "^0.1.0" },
+		"fs": { "version": "^0.3.7" },
+		"path": { "version": "^0.1.1" },
 		"process": { "version": "^0.1.1" },
 		"rapidhash": { "version": "^0.1.1" }
 	},
