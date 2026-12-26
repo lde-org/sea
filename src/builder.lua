@@ -47,6 +47,7 @@ const targets = require("sea.targets")
 
 ---@class sea.Options
 ---@field cacheDir string # where downloaded LuaJIT builds are kept
+---@field maxAge number? # looks for a newer LuaJIT build when the one it has was not compared for so many seconds; default: never
 ---@field compiler string? # default: gcc or clang found on PATH
 ---@field onWarning fun(message: string)?
 ---@field onDownload fun(download: sea.Download)?
@@ -214,7 +215,13 @@ end
 ---@param compiler string?
 ---@return string dir
 function Builder:findLuajit(target, compiler)
-	return require("sea.luajit").getPath(self.cacheDir, target or self:findHost(compiler), target, self.options.onDownload)
+	return require("sea.luajit").getPath(self.cacheDir, target or self:findHost(compiler), target, self.options.onDownload, self.options.maxAge)
+end
+
+--- Replaces the LuaJIT builds in the cache for which there is a newer one.
+---@return string[] updated # their names
+function Builder:updateLuajit()
+	return require("sea.luajit").update(self.cacheDir, self.options.onDownload)
 end
 
 --- The directory of the LuaJIT build which programs for a target are linked with: `include`, `lib`, and for the web

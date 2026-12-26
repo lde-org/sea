@@ -61,3 +61,29 @@ test.it("targets: a function refuses the targets of another one", function()
 	test.equal(file, nil)
 	test.includes(tostring(err), "compileAndroid")
 end)
+
+test.it("a LuaJIT build is replaced when there is a newer one", function()
+	const cacheDir = path.join(env.tmpdir(), "sea-luajit-tests")
+	fs.rmdir(cacheDir)
+	const builder = assert(sea.new({ cacheDir = cacheDir, maxAge = 60 }))
+	const target = assert(sea.getTarget("linux-x86-64"))
+	const dir = assert(builder:getLuajitPath(target))
+	const header, release = path.join(dir, "include", "lua.h"), path.join(dir, ".release")
+	const original = assert(fs.read(header))
+
+	---@param checkedAt integer
+	---@param etag string
+	local function pretend(checkedAt, etag) fs.write(release, checkedAt .. " " .. etag) end
+	fs.write(header, "old")
+	pretend(os.time(), "another")
+	builder:getLuajitPath(target)
+	test.equal(fs.read(header), "old", "it was compared a moment ago")
+	pretend(os.time() - 100, "another")
+	builder:getLuajitPath(target)
+	test.equal(fs.read(header), original)
+
+	test.deepEqual(builder:updateLuajit(), {})
+	pretend(os.time(), "another")
+	test.deepEqual(builder:updateLuajit(), { "libluajit-linux-x86-64-gnu" })
+	fs.rmdir(cacheDir)
+end)

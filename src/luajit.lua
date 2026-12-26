@@ -1,6 +1,5 @@
 --- Downloads the LuaJIT builds which programs are linked with, and keeps them.
 const fs = require("fs")
-const lock = require("dirlock")
 const path = require("path")
 
 const support = require("sea.support")
@@ -14,6 +13,9 @@ const WEB_RELEASES = "https://github.com/lunajit/lunajit/releases/download/night
 -- need a newer one.
 const WEB_REVISION = 2
 
+--- Tells which release a build is from, and when it was compared with the newest one.
+const RELEASE_FILE = ".release"
+
 ---@param dir string
 local function isInstalled(dir)
 	return fs.exists(path.join(dir, "include", "lua.h"))
@@ -22,10 +24,8 @@ end
 ---@param url string
 ---@param file string
 ---@param label string
----@param handle dirlock.Lock?
 ---@param onDownload fun(download: sea.Download)?
-local function download(url, file, label, handle, onDownload)
-	const touch = lock.toucher(handle)
+local function download(url, file, label, onDownload)
 	---@param state "started" | "running" | "done" | "failed"
 	---@param received number?
 	---@param total number?
@@ -34,66 +34,81 @@ local function download(url, file, label, handle, onDownload)
 	end
 
 	report("started")
-	const isDone, err = require("curl-sys").download(url, file, {
+	local isDone, err, status = require("curl-sys").download(url, file, {
 		url = url,
 		progress = function(total, received)
-			touch()
 			-- The server does not always say how much it is.
 			report("running", received, total > 0 and total or nil)
 		end,
 	})
+	if isDone and status and status >= 400 then isDone, err = false, "HTTP " .. status end
 	report(isDone and "done" or "failed")
 	return isDone, err
 end
 
+--- Unpacks a build beside its place, and only puts it there if it is complete.
 ---@param tarball string
 ---@param name string
 ---@param dir string
 ---@param scratch string
+---@return string? err
 local function extract(tarball, name, dir, scratch)
 	fs.rmdir(scratch)
 	fs.mkdirAll(scratch)
-	local isDone, err = require("archive").new(tarball):extract(scratch)
-	if isDone and not isInstalled(dir) then
-		-- If another process was faster, its tree is the same. It has to stay, as that process may
-		-- already link against it.
-		const isMoved, moveErr = fs.move(path.join(scratch, name), dir)
-		if not isMoved and not isInstalled(dir) then
-			isDone, err = false, "could not move it into place: " .. tostring(moveErr)
-		end
+	const isUnpacked, err = require("archive").new(tarball):extract(scratch)
+	const unpacked, old = path.join(scratch, name), path.join(scratch, "old")
+	if not isUnpacked or not isInstalled(unpacked) then
+		fs.rmdir(scratch)
+		return "Failed to extract LuaJIT from " .. path.basename(tarball) .. ": " .. (err or "it is incomplete")
 	end
-	fs.rmdir(scratch)
 
-	if not isDone or not isInstalled(dir) then
-		-- Half a build must not stay behind: the next one only looks for include/lua.h, and would link
-		-- against a truncated libluajit.a.
-		fs.rmdir(dir)
-		error("Failed to extract LuaJIT from " .. path.basename(tarball) .. ": " .. (err or "it is incomplete"), 0)
-	end
+	-- Programs which link with the old build right now keep the files which they have open.
+	fs.move(dir, old)
+	const isMoved, moveErr = fs.move(unpacked, dir)
+	if not isMoved then fs.move(old, dir) end
+	fs.rmdir(scratch)
+	return not isMoved and "Could not move LuaJIT to " .. dir .. ": " .. tostring(moveErr) or nil
 end
 
+---@param url string
 ---@param name string
 ---@param dir string
 ---@param label string
 ---@param target sea.Target?
----@param handle dirlock.Lock?
 ---@param onDownload fun(download: sea.Download)?
-local function install(name, dir, label, target, handle, onDownload)
-	const url = (target?.kind == "web" and WEB_RELEASES or RELEASES) .. name .. ".tar.gz"
-	-- Both paths are private to this process: the lock can be taken over from one that is only slow, and then
-	-- racing downloads must not truncate each other or delete a tarball that is still being extracted.
+local function install(url, name, dir, label, target, onDownload)
+	const release = require("curl-sys").fingerprint(url)
 	const token = support.uniqueSuffix()
 	const tarball = path.join(path.dirname(dir), name .. ".tar.gz.part-" .. token)
 
-	const isDone, err = download(url, tarball, label, handle, onDownload)
+	const isDone, err = download(url, tarball, label, onDownload)
 	if not isDone then
 		fs.delete(tarball)
 		error("Failed to download LuaJIT from " .. url .. ": " .. (err or "unknown error")
 			.. (target?.ios and ". If the release has no build for " .. target.name .. ", it has not been published yet" or ""), 0)
 	end
-	const isExtracted, extractErr = pcall(extract, tarball, name, dir, path.join(path.dirname(dir), name .. ".tmp-" .. token))
+	const extractErr = extract(tarball, name, dir, path.join(path.dirname(dir), name .. ".tmp-" .. token))
 	fs.delete(tarball)
-	if not isExtracted then error(extractErr, 0) end
+	if extractErr then error(extractErr, 0) end
+	if release then fs.write(path.join(dir, RELEASE_FILE), os.time() .. " " .. release) end
+end
+
+--- Whether there is a newer build. That is only asked for after `maxAge`.
+---@param url string
+---@param dir string
+---@param maxAge number # In seconds.
+---@return boolean
+local function isOutdated(url, dir, maxAge)
+	const file = path.join(dir, RELEASE_FILE)
+	const checkedAt, known = (fs.read(file) or ""):match("^(%d+) (.+)$")
+	if checkedAt and os.time() - assert(tonumber(checkedAt)) < maxAge then return false end
+	const newest = require("curl-sys").fingerprint(url)
+	-- Without a network it is not asked for again each time, either.
+	if not newest or newest == known then
+		fs.write(file, os.time() .. " " .. (known or "unknown"))
+		return false
+	end
+	return true
 end
 
 --- The directory of the LuaJIT build for a platform, which is downloaded if it is missing.
@@ -101,23 +116,53 @@ end
 ---@param platform sea.Target | sea.Host
 ---@param target sea.Target? # nil for this system
 ---@param onDownload fun(download: sea.Download)?
+---@param maxAge number? # Looks for a newer build after so many seconds. Never by default.
 ---@return string dir
-function luajit.getPath(cacheDir, platform, target, onDownload)
+function luajit.getPath(cacheDir, platform, target, onDownload, maxAge)
 	const name = "libluajit-" .. platform.platform .. "-" .. platform.arch .. (platform.libc and "-" .. platform.libc or "")
 	const dir = path.join(cacheDir, target?.kind == "web" and name .. "-" .. WEB_REVISION or name)
-	if isInstalled(dir) then return dir end
+	const url = (target?.kind == "web" and WEB_RELEASES or RELEASES) .. name .. ".tar.gz"
+	const isGood = || -> isInstalled(dir) and not (maxAge and isOutdated(url, dir, maxAge))
+	if isGood() then return dir end
 
 	-- Builds run in parallel, and on a new machine they all get here at once: one downloads while the
 	-- others wait.
-	const handle = lock.acquire(dir)
+	fs.mkdirAll(cacheDir)
+	-- Older versions made a directory of the lock, and left it there when they were killed.
+	if fs.isdir(dir .. ".lock") then fs.rmdir(dir .. ".lock") end
+	const lock, lockErr = fs.lock(dir)
+	if not lock then error(lockErr, 0) end
 	local isDone, err = true, nil
-	if not isInstalled(dir) then
+	if not isGood() then
 		const label = "luajit for " .. (target and target.name or platform.platform .. "-" .. platform.arch)
-		isDone, err = pcall(install, name, dir, label, target, handle, onDownload)
+		isDone, err = pcall(install, url, name, dir, label, target, onDownload)
 	end
-	lock.release(handle)
-	if not isDone then error(err, 0) end
+	lock:unlock()
+	-- An old build is better than none.
+	if not isDone and not isInstalled(dir) then error(err, 0) end
 	return dir
+end
+
+--- Brings all builds up to date which were downloaded before.
+---@param cacheDir string
+---@param onDownload fun(download: sea.Download)?
+---@return string[] updated # Their names.
+function luajit.update(cacheDir, onDownload)
+	const updated = {} ---@type string[]
+	const entries = fs.readdir(cacheDir)
+	for entry in entries or || -> nil do
+		const name = entry.name:gsub("%-" .. WEB_REVISION .. "$", "")
+		const dir = path.join(cacheDir, entry.name)
+		if name:find("^libluajit%-[%w-]+$") and isInstalled(dir) then
+			const url = (name:find("wasm", 1, true) and WEB_RELEASES or RELEASES) .. name .. ".tar.gz"
+			const lock = fs.lock(dir)
+			if lock and isOutdated(url, dir, 0) and pcall(install, url, name, dir, name, nil, onDownload) then
+				updated[#updated + 1] = name
+			end
+			if lock then lock:unlock() end
+		end
+	end
+	return updated
 end
 
 --- The static libraries of a LuaJIT build.
