@@ -20,8 +20,8 @@ const targets = require("sea.targets")
 
 --- Every tool can be left out if it is on PATH.
 ---@class sea.AndroidOptions
----@field ndk string? # Default: ANDROID_NDK_HOME, ANDROID_NDK_ROOT, or the newest one in the SDK
----@field sdk string? # Default: ANDROID_HOME or ANDROID_SDK_ROOT
+---@field ndk string? # Default: the newest one in the SDK, or where Android Studio puts it
+---@field sdk string? # The Android SDK, for its newest android.jar and NDK
 ---@field compiler string? # A clang to use instead of the NDK's
 ---@field glue string? # The directory of android_native_app_glue.c. Default: the NDK's
 ---@field jar string? # The android.jar to link against. Default: the newest of the SDK

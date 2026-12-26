@@ -6,13 +6,6 @@ const process = require("process")
 
 const tools = {}
 
----@param name string
----@return string?
-local function getVariable(name)
-	const value = env.var(name)
-	return value ~= "" and value or nil
-end
-
 --- A program which an option names, or the one on PATH.
 ---@param android sea.AndroidOptions
 ---@param name "aapt2" | "apksigner" | "jarsigner" | "keytool" | "zip"
@@ -43,20 +36,13 @@ end
 
 ---@param android sea.AndroidOptions
 ---@return string?
-local function findSdk(android)
-	return android.sdk or getVariable("ANDROID_HOME") or getVariable("ANDROID_SDK_ROOT")
-end
-
----@param android sea.AndroidOptions
----@return string?
 local function findNdk(android)
-	const chosen = android.ndk or getVariable("ANDROID_NDK_HOME") or getVariable("ANDROID_NDK_ROOT")
-	if chosen then return chosen end
-	const sdk = findSdk(android)
+	if android.ndk then return android.ndk end
+	const sdk = android.sdk
 	const found = sdk and findNewestNdk(sdk)
 	if found then return found end
-	const home = getVariable("HOME")
-	if not home then return nil end
+	const home = env.var("HOME")
+	if not home or home == "" then return nil end
 	-- Where Android Studio puts it.
 	return findNewestNdk(path.join(home, "Library", "Android", "sdk")) or findNewestNdk(path.join(home, "Android", "Sdk"))
 end
@@ -67,7 +53,7 @@ function tools.findGlue(android)
 	if android.glue then return android.glue end
 	const ndk = findNdk(android)
 	if ndk then return path.join(ndk, "sources", "android", "native_app_glue") end
-	error("android: cannot find the NDK. Set the option `android.ndk`, or ANDROID_NDK_HOME", 0)
+	error("android: cannot find the NDK. Set the option `android.ndk`", 0)
 end
 
 --- The android.jar of the newest platform.
@@ -75,7 +61,7 @@ end
 ---@return string
 function tools.findJar(android)
 	if android.jar then return android.jar end
-	const sdk = findSdk(android)
+	const sdk = android.sdk
 	const platforms = sdk and path.join(sdk, "platforms")
 	---@type string?
 	local newest
@@ -87,7 +73,7 @@ function tools.findJar(android)
 			if level and level > newestLevel and fs.exists(jar) then newest, newestLevel = jar, level end
 		end
 	end
-	return newest or error("android: cannot find an android.jar. Set the option `android.sdk`, or ANDROID_HOME", 0)
+	return newest or error("android: cannot find an android.jar. Set the option `android.sdk`", 0)
 end
 
 ---@param ndk string
@@ -110,7 +96,7 @@ function tools.findCompiler(android, target)
 	const bin = ndk and toolchainDir(ndk, "bin")
 	if not bin or not fs.isdir(bin) then
 		error("android: cannot find the clang of the NDK, which has the libraries of the system"
-			.. (ndk and " (looked in " .. ndk .. ")" or "") .. ". Set the option `android.ndk` or `android.compiler`, or ANDROID_NDK_HOME", 0)
+			.. (ndk and " (looked in " .. ndk .. ")" or "") .. ". Set the option `android.ndk` or `android.compiler`", 0)
 	end ---@cast bin -nil
 
 	const wrapper = path.join(bin, target.triple .. "-clang")
