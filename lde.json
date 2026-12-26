@@ -11,7 +11,7 @@
 		"env": { "version": "0.1" },
 		"fs": { "version": "^0.3.7" },
 		"path": { "version": "^0.1.1" },
-		"process": { "version": "^0.1.1" },
+		"process": { "version": "^0.1.4" },
 		"rapidhash": { "version": "^0.1.1" }
 	},
 	"devDependencies": {
