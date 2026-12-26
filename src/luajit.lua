@@ -21,29 +21,53 @@ local function isInstalled(dir)
 	return fs.exists(path.join(dir, "include", "lua.h"))
 end
 
+--- What is on its way before somebody needs it.
+---@class sea.luajit.Early
+---@field batch fetch.Batch
+---@field request fetch.Request
+---@field file string
+
+const early = {} ---@type table<string, sea.luajit.Early> # By URL.
+
 ---@param url string
 ---@param file string
 ---@param label string
 ---@param onDownload fun(download: sea.Download)?
+---@return string? file
+---@return string err # Or what tells this release from others, if the server says that.
 local function download(url, file, label, onDownload)
 	---@param state "started" | "running" | "done" | "failed"
-	---@param received number?
-	---@param total number?
-	local function report(state, received, total)
-		if onDownload then onDownload({ name = label, state = state, received = received, total = total }) end
+	---@param request fetch.Request?
+	local function report(state, request)
+		if onDownload then onDownload({ name = label, state = state, received = request?.received, total = request?.total }) end
 	end
 
 	report("started")
-	local isDone, err, status = require("curl-sys").download(url, file, {
-		url = url,
-		progress = function(total, received)
-			-- The server does not always say how much it is.
-			report("running", received, total > 0 and total or nil)
-		end,
-	})
-	if isDone and status and status >= 400 then isDone, err = false, "HTTP " .. status end
-	report(isDone and "done" or "failed")
-	return isDone, err
+	const known = early[url]
+	early[url] = nil
+	const batch = known?.batch or require("fetch").batch()
+	const request = known?.request or batch:add(url, { path = file })
+	batch:pump()
+	while not request.isDone do
+		batch:wait(20)
+		batch:pump()
+		report("running", request)
+	end
+	if not known then batch:close() end
+
+	const response = request.response
+	report(response?.ok and "done" or "failed")
+	if not response then return nil, request.error or "unknown error" end
+	if not response.ok then return nil, "HTTP " .. response.status end
+	return known?.file or file, response.headers.etag or response.headers["last-modified"] or "unknown"
+end
+
+--- What tells the newest release from others.
+---@param url string
+---@return string?
+local function getRelease(url)
+	const response = require("fetch")(url, { headers = { Range = "bytes=0-0" }, timeout = 10 })
+	return response?.ok and (response.headers.etag or response.headers["last-modified"]) or nil
 end
 
 --- Unpacks a build beside its place, and only puts it there if it is complete.
@@ -70,6 +94,12 @@ local function extract(tarball, name, dir, scratch)
 	return not isMoved and "Could not move LuaJIT to " .. dir .. ": " .. tostring(moveErr) or nil
 end
 
+---@param dir string
+---@param name string
+---@param token string
+---@return string
+local function getTarball(dir, name, token) return path.join(path.dirname(dir), name .. ".tar.gz.part-" .. token) end
+
 ---@param url string
 ---@param name string
 ---@param dir string
@@ -77,20 +107,16 @@ end
 ---@param target sea.Target?
 ---@param onDownload fun(download: sea.Download)?
 local function install(url, name, dir, label, target, onDownload)
-	const release = require("curl-sys").fingerprint(url)
 	const token = support.uniqueSuffix()
-	const tarball = path.join(path.dirname(dir), name .. ".tar.gz.part-" .. token)
-
-	const isDone, err = download(url, tarball, label, onDownload)
-	if not isDone then
-		fs.delete(tarball)
-		error("Failed to download LuaJIT from " .. url .. ": " .. (err or "unknown error")
+	const tarball, release = download(url, getTarball(dir, name, token), label, onDownload)
+	if not tarball then
+		error("Failed to download LuaJIT from " .. url .. ": " .. release
 			.. (target?.ios and ". If the release has no build for " .. target.name .. ", it has not been published yet" or ""), 0)
 	end
 	const extractErr = extract(tarball, name, dir, path.join(path.dirname(dir), name .. ".tmp-" .. token))
 	fs.delete(tarball)
 	if extractErr then error(extractErr, 0) end
-	if release then fs.write(path.join(dir, RELEASE_FILE), os.time() .. " " .. release) end
+	fs.write(path.join(dir, RELEASE_FILE), os.time() .. " " .. release)
 end
 
 --- Whether there is a newer build. That is only asked for after `maxAge`.
@@ -102,13 +128,38 @@ local function isOutdated(url, dir, maxAge)
 	const file = path.join(dir, RELEASE_FILE)
 	const checkedAt, known = (fs.read(file) or ""):match("^(%d+) (.+)$")
 	if checkedAt and os.time() - assert(tonumber(checkedAt)) < maxAge then return false end
-	const newest = require("curl-sys").fingerprint(url)
+	const newest = getRelease(url)
 	-- Without a network it is not asked for again each time, either.
 	if not newest or newest == known then
 		fs.write(file, os.time() .. " " .. (known or "unknown"))
 		return false
 	end
 	return true
+end
+
+---@param cacheDir string
+---@param platform sea.Target | sea.Host
+---@param isWeb boolean
+---@return string name
+---@return string dir
+---@return string url
+local function locate(cacheDir, platform, isWeb)
+	const name = "libluajit-" .. platform.platform .. "-" .. platform.arch .. (platform.libc and "-" .. platform.libc or "")
+	return name, path.join(cacheDir, isWeb and name .. "-" .. WEB_REVISION or name),
+		(isWeb and WEB_RELEASES or RELEASES) .. name .. ".tar.gz"
+end
+
+--- Starts the download of a build which will be needed, if it is missing. `getPath` waits for it then.
+---@param batch fetch.Batch # Whoever has it lets it go on.
+---@param cacheDir string
+---@param platform sea.Target | sea.Host
+---@param target sea.Target? # nil for this system
+function luajit.prefetch(batch, cacheDir, platform, target)
+	const name, dir, url = locate(cacheDir, platform, target?.kind == "web")
+	if isInstalled(dir) or early[url] then return end
+	fs.mkdirAll(cacheDir)
+	const file = getTarball(dir, name, support.uniqueSuffix())
+	early[url] = { batch = batch, request = batch:add(url, { path = file }), file = file }
 end
 
 --- The directory of the LuaJIT build for a platform, which is downloaded if it is missing.
@@ -119,9 +170,7 @@ end
 ---@param maxAge number? # Looks for a newer build after so many seconds. Never by default.
 ---@return string dir
 function luajit.getPath(cacheDir, platform, target, onDownload, maxAge)
-	const name = "libluajit-" .. platform.platform .. "-" .. platform.arch .. (platform.libc and "-" .. platform.libc or "")
-	const dir = path.join(cacheDir, target?.kind == "web" and name .. "-" .. WEB_REVISION or name)
-	const url = (target?.kind == "web" and WEB_RELEASES or RELEASES) .. name .. ".tar.gz"
+	const name, dir, url = locate(cacheDir, platform, target?.kind == "web")
 	const isGood = || -> isInstalled(dir) and not (maxAge and isOutdated(url, dir, maxAge))
 	if isGood() then return dir end
 

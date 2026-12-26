@@ -218,6 +218,13 @@ function Builder:findLuajit(target, compiler)
 	return require("sea.luajit").getPath(self.cacheDir, target or self:findHost(compiler), target, self.options.onDownload, self.options.maxAge)
 end
 
+--- Starts the download of the LuaJIT build for a target, if it is missing. What needs it later waits for it.
+---@param batch fetch.Batch
+---@param target sea.Target? # nil for this system
+function Builder:prefetchLuajit(batch, target)
+	require("sea.luajit").prefetch(batch, self.cacheDir, target or self:findHost(), target)
+end
+
 --- Replaces the LuaJIT builds in the cache for which there is a newer one.
 ---@return string[] updated # their names
 function Builder:updateLuajit()
