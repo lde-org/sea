@@ -49,32 +49,46 @@ static const struct lde_module { const char* name; const char* chunkname; size_t
 @MODULES@
 };
 
-static int lde_module_loader(lua_State* L) {
-	const char* name = lua_tostring(L, 1);
-	for (size_t i = 0; i < sizeof(lde_modules) / sizeof(lde_modules[0]); i++) {
+/* `__index` of package.preload. It returns the module itself and no function which calls it: some programs look for a
+ * module and give it another environment. */
+static int lde_find_module(lua_State* L) {
+	const char* name = lua_type(L, 2) == LUA_TSTRING ? lua_tostring(L, 2) : NULL;
+	for (size_t i = 0; name && i < sizeof(lde_modules) / sizeof(lde_modules[0]); i++) {
 		if (strcmp(name, lde_modules[i].name) == 0) {
 			if (luaL_loadbuffer(L, (const char*)lde_bundle_start + lde_modules[i].off,
 					lde_modules[i].len, lde_modules[i].chunkname) != LUA_OK) {
 				return lua_error(L);
 			}
-			lua_pushvalue(L, 1); /* modules may use (...) at the top level */
-			lua_call(L, 1, 1);
 			return 1;
 		}
 	}
-	return luaL_error(L, "module '%s' not found in bundle", name);
+	return 0;
+}
+
+/* With package.preload at the top of the stack. A native library which is there already gives way to a Lua module. */
+static void lde_add_modules(lua_State* L) {
+	for (size_t i = 0; i < sizeof(lde_modules) / sizeof(lde_modules[0]); i++) {
+		lua_getfield(L, -1, lde_modules[i].name);
+		int isTaken = !lua_isnil(L, -1);
+		lua_pop(L, 1);
+		if (isTaken) { lua_pushnil(L); lua_setfield(L, -2, lde_modules[i].name); }
+	}
+	lua_createtable(L, 0, 1);
+	lua_pushcfunction(L, lde_find_module);
+	lua_setfield(L, -2, "__index");
+	lua_setmetatable(L, -2);
 }
 ]]
 
---- All modules are in one blob, with a loader for each. Only the main module is loaded at once, as it needs the
+--- All modules are in one blob. Only the main module is loaded at once, as it needs the
 --- arguments. The others are loaded by the first `require`, so a program does not pay for what it does not use.
 ---@param label string
 ---@param main string
 ---@param modules sea.Module[]
 ---@return sea.program.Code
 local function emitModules(label, main, modules)
-	---@type string[], string[], string[]
-	const contents, entries, preloads = {}, {}, {}
+	---@type string[], string[]
+	const contents, entries = {}, {}
 	---@type string?
 	local mainPreload
 	local offset = 0
@@ -84,10 +98,6 @@ local function emitModules(label, main, modules)
 		support.append(names, module.aliases or {})
 		for _, name in ipairs(names) do
 			entries[#entries + 1] = ("\t{ %s, %s, %d, %d },"):format(cString(name), cString("@" .. name), offset, #module.code)
-			if name ~= main then
-				preloads[#preloads + 1] = ("lua_pushstring(L, %s); lua_pushcfunction(L, lde_module_loader); lua_settable(L, -3);")
-					:format(cString(name))
-			end
 		end
 		if module.name == main then
 			mainPreload = ("luaL_loadbuffer(L, (const char*)lde_bundle_start + %d, %d, %s); lua_setfield(L, -2, %s);")
@@ -98,11 +108,10 @@ local function emitModules(label, main, modules)
 	end
 	if not mainPreload then error("the main module '" .. main .. "' is not among the modules", 0) end
 
-	preloads[#preloads + 1] = mainPreload
 	return {
 		declarations = emitBlob(label, table.concat(contents))
 			.. support.fill(MODULE_LOADER, { MODULES = table.concat(entries, "\n") }),
-		preloads = table.concat(preloads, "\n\t"),
+		preloads = "lde_add_modules(L);\n\t" .. mainPreload,
 		isComplete = true,
 	}
 end

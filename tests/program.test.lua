@@ -84,6 +84,19 @@ test.it("program: modules are found under all their names, and run once", functi
 	test.equal((run(file)), "lib\tlib.init\t1\n")
 end)
 
+test.it("program: whoever looks for a module gets it as it is, and can give it another environment", function()
+	const file, err = builder:compile({
+		name = "app",
+		modules = {
+			{ name = "app", code = 'local part = package.loaders[1]("part"); setfenv(part, { word = "given" }); print(part("part"), type(package.loaders[1]("none")), package.preload[1])' },
+			{ name = "part", code = 'return word .. " " .. ...' },
+		},
+		output = programPath("looking"),
+	})
+	test.truthy(file, err) ---@cast file -nil
+	test.equal((run(file)), "given part\tstring\tnil\n")
+end)
+
 test.it("program: a missing main module is an error", function()
 	const file, err = builder:compile({ name = "app", modules = { { name = "other", code = "" } } })
 	test.equal(file, nil)

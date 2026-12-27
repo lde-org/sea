@@ -4,7 +4,7 @@
 	"authors": [
 		"David Cruz <david@bycruz.dev>"
 	],
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"dependencies": {
 		"archive": { "version": "^0.1.1" },
 		"fetch": { "version": "^0.1.0" },
