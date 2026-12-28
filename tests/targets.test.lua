@@ -32,7 +32,7 @@ test.it("targets: each one uses a LuaJIT build which the releases have", functio
 		["ios-sim-aarch64-app"] = "libluajit-ios-simulator-aarch64",
 		["ios-sim-x86-64"] = "libluajit-ios-simulator-x86-64",
 		["ios-sim-x86-64-app"] = "libluajit-ios-simulator-x86-64",
-		["web"] = "libluajit-web-wasm32-2",
+		["web"] = "libluajit-web-wasm32-3",
 	}
 
 	const builder = sea.new({ cacheDir = base })

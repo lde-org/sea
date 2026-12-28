@@ -11,7 +11,7 @@ const RELEASES = "https://github.com/lde-org/luajit/releases/download/latest/"
 const WEB_RELEASES = "https://github.com/lunajit/lunajit/releases/download/nightly/"
 -- The packages for the web use what the host has, and the build is only downloaded once: raise this when they
 -- need a newer one.
-const WEB_REVISION = 2
+const WEB_REVISION = 3
 
 --- Tells which release a build is from, and when it was compared with the newest one.
 const RELEASE_FILE = ".release"
