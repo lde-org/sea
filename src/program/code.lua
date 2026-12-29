@@ -49,29 +49,38 @@ static const struct lde_module { const char* name; const char* chunkname; size_t
 @MODULES@
 };
 
+static const struct lde_module* lde_search_module(const char* name) {
+	size_t low = 0, high = sizeof(lde_modules) / sizeof(lde_modules[0]);
+	while (low < high) {
+		size_t middle = low + (high - low) / 2;
+		int order = strcmp(name, lde_modules[middle].name);
+		if (order == 0) return &lde_modules[middle];
+		if (order < 0) high = middle; else low = middle + 1;
+	}
+	return NULL;
+}
+
 /* `__index` of package.preload. It returns the module itself and no function which calls it: some programs look for a
  * module and give it another environment. */
 static int lde_find_module(lua_State* L) {
-	const char* name = lua_type(L, 2) == LUA_TSTRING ? lua_tostring(L, 2) : NULL;
-	for (size_t i = 0; name && i < sizeof(lde_modules) / sizeof(lde_modules[0]); i++) {
-		if (strcmp(name, lde_modules[i].name) == 0) {
-			if (luaL_loadbuffer(L, (const char*)lde_bundle_start + lde_modules[i].off,
-					lde_modules[i].len, lde_modules[i].chunkname) != LUA_OK) {
-				return lua_error(L);
-			}
-			return 1;
-		}
+	const struct lde_module* module = lua_type(L, 2) == LUA_TSTRING ? lde_search_module(lua_tostring(L, 2)) : NULL;
+	if (module == NULL) return 0;
+	if (luaL_loadbuffer(L, (const char*)lde_bundle_start + module->off, module->len, module->chunkname) != LUA_OK) {
+		return lua_error(L);
 	}
-	return 0;
+	return 1;
 }
 
-/* With package.preload at the top of the stack. A native library which is there already gives way to a Lua module. */
+/* With package.preload at the top of the stack. A native library which is there already gives way to a Lua module. There
+ * are few of them, so they are looked up among the modules and not the other way round. */
 static void lde_add_modules(lua_State* L) {
-	for (size_t i = 0; i < sizeof(lde_modules) / sizeof(lde_modules[0]); i++) {
-		lua_getfield(L, -1, lde_modules[i].name);
-		int isTaken = !lua_isnil(L, -1);
+	lua_pushnil(L);
+	while (lua_next(L, -2) != 0) {
 		lua_pop(L, 1);
-		if (isTaken) { lua_pushnil(L); lua_setfield(L, -2, lde_modules[i].name); }
+		if (lua_type(L, -1) != LUA_TSTRING || lde_search_module(lua_tostring(L, -1)) == NULL) continue;
+		lua_pushvalue(L, -1);
+		lua_pushnil(L);
+		lua_settable(L, -4);
 	}
 	lua_createtable(L, 0, 1);
 	lua_pushcfunction(L, lde_find_module);
@@ -87,8 +96,8 @@ static void lde_add_modules(lua_State* L) {
 ---@param modules sea.Module[]
 ---@return sea.program.Code
 local function emitModules(label, main, modules)
-	---@type string[], string[]
-	const contents, entries = {}, {}
+	const contents = {} ---@type string[]
+	const entries, isNamed = {}, {} ---@type { name: string, text: string }[], table<string, true>
 	---@type string?
 	local mainPreload
 	local offset = 0
@@ -97,7 +106,12 @@ local function emitModules(label, main, modules)
 		const names = { module.name }
 		support.append(names, module.aliases or {})
 		for _, name in ipairs(names) do
-			entries[#entries + 1] = ("\t{ %s, %s, %d, %d },"):format(cString(name), cString("@" .. name), offset, #module.code)
+			-- The first one with a name wins.
+			if not isNamed[name] then
+				const text = ("\t{ %s, %s, %d, %d },"):format(cString(name), cString("@" .. name), offset, #module.code)
+				entries[#entries + 1] = { name = name, text = text }
+			end
+			isNamed[name] = true
 		end
 		if module.name == main then
 			mainPreload = ("luaL_loadbuffer(L, (const char*)lde_bundle_start + %d, %d, %s); lua_setfield(L, -2, %s);")
@@ -108,9 +122,13 @@ local function emitModules(label, main, modules)
 	end
 	if not mainPreload then error("the main module '" .. main .. "' is not among the modules", 0) end
 
+	-- In the order of strcmp, which is how LuaJIT compares strings.
+	table.sort(entries, |one, other| -> one.name < other.name)
+	const lines = {} ---@type string[]
+	for index, entry in ipairs(entries) do lines[index] = entry.text end
 	return {
 		declarations = emitBlob(label, table.concat(contents))
-			.. support.fill(MODULE_LOADER, { MODULES = table.concat(entries, "\n") }),
+			.. support.fill(MODULE_LOADER, { MODULES = table.concat(lines, "\n") }),
 		preloads = "lde_add_modules(L);\n\t" .. mainPreload,
 		isComplete = true,
 	}
